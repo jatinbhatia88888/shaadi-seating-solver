@@ -1,0 +1,92 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Shaadi Seating Solver - seat 400 guests, then repair the plan when late RSVPs arrive
+
+Globals:
+  Function:
+    Runtime: python3.12
+    MemorySize: 1024
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref EventsTable
+        BUCKET_NAME: !Ref ExportBucket
+
+Resources:
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: pk, AttributeType: S}
+        - {AttributeName: sk, AttributeType: S}
+      KeySchema:
+        - {AttributeName: pk, KeyType: HASH}
+        - {AttributeName: sk, KeyType: RANGE}
+
+  ExportBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - {Id: expire-exports, Status: Enabled, ExpirationInDays: 7}
+
+  SolverHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: ['*']
+        AllowMethods: ['*']
+        AllowHeaders: ['*']
+
+  WorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: worker.handler
+      Timeout: 60
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref EventsTable}
+
+  SolverStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: EXPRESS
+      DefinitionUri: statemachine/solver.asl.json
+      DefinitionSubstitutions:
+        WorkerFunctionArn: !GetAtt WorkerFunction.Arn
+      Policies:
+        - LambdaInvokePolicy: {FunctionName: !Ref WorkerFunction}
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: api.handler
+      Timeout: 29
+      Environment:
+        Variables:
+          STATE_MACHINE_ARN: !Ref SolverStateMachine
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref EventsTable}
+        - S3CrudPolicy: {BucketName: !Ref ExportBucket}
+        - Statement:
+            - Effect: Allow
+              Action: states:StartSyncExecution
+              Resource: !Ref SolverStateMachine
+      Events:
+        CreateEvent: {Type: HttpApi, Properties: {ApiId: !Ref SolverHttpApi, Path: /events, Method: POST}}
+        GetEvent: {Type: HttpApi, Properties: {ApiId: !Ref SolverHttpApi, Path: '/events/{id}', Method: GET}}
+        UpdateEvent: {Type: HttpApi, Properties: {ApiId: !Ref SolverHttpApi, Path: '/events/{id}', Method: PUT}}
+        Solve: {Type: HttpApi, Properties: {ApiId: !Ref SolverHttpApi, Path: '/events/{id}/solve', Method: POST}}
+        Rsvp: {Type: HttpApi, Properties: {ApiId: !Ref SolverHttpApi, Path: '/events/{id}/rsvp', Method: POST}}
+        Export: {Type: HttpApi, Properties: {ApiId: !Ref SolverHttpApi, Path: '/events/{id}/export', Method: GET}}
+
+Outputs:
+  SolverApiUrl:
+    Description: Live API Gateway endpoint
+    Value: !Sub 'https://${SolverHttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'

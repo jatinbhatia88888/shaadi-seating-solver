@@ -1,0 +1,45 @@
+{
+  "Comment": "Solve -> Validate -> reseed and retry if a hard rule is broken -> Persist",
+  "StartAt": "Solve",
+  "States": {
+    "Solve": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${WorkerFunctionArn}",
+        "Payload": {"task": "solve", "eventId.$": "$.eventId", "mode.$": "$.mode", "attempt.$": "$.attempt"}
+      },
+      "OutputPath": "$.Payload",
+      "Retry": [{"ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"], "IntervalSeconds": 1, "MaxAttempts": 2}],
+      "Next": "Validate"
+    },
+    "Validate": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "And": [
+            {"Variable": "$.plan.stats.hardViolations", "NumericGreaterThan": 0},
+            {"Variable": "$.attempt", "NumericLessThan": 2}
+          ],
+          "Next": "Reseed"
+        }
+      ],
+      "Default": "Persist"
+    },
+    "Reseed": {
+      "Type": "Pass",
+      "Parameters": {"eventId.$": "$.eventId", "mode.$": "$.mode", "attempt.$": "States.MathAdd($.attempt, 1)"},
+      "Next": "Solve"
+    },
+    "Persist": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${WorkerFunctionArn}",
+        "Payload": {"task": "persist", "eventId.$": "$.eventId", "plan.$": "$.plan"}
+      },
+      "OutputPath": "$.Payload",
+      "End": true
+    }
+  }
+}

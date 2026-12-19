@@ -1,0 +1,6 @@
+.aws-sam/
+node_modules/
+frontend/dist/
+frontend/.env.production
+samconfig.toml
+__pycache__/
