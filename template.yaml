@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Shaadi Seating Solver - seat 400 guests, then repair the plan when late RSVPs arrive
+Description: Shaadi Seating Solver - winter wedding seating optimizer (Amplify + HTTP API + Lambda + Step Functions Express + DynamoDB + S3)
 
 Globals:
   Function:
@@ -42,12 +42,14 @@ Resources:
         AllowOrigins: ['*']
         AllowMethods: ['*']
         AllowHeaders: ['*']
+        MaxAge: 600
 
   WorkerFunction:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: backend/
       Handler: worker.handler
+      MemorySize: 1769
       Timeout: 60
       Policies:
         - DynamoDBCrudPolicy: {TableName: !Ref EventsTable}
@@ -79,14 +81,29 @@ Resources:
               Action: states:StartSyncExecution
               Resource: !Ref SolverStateMachine
       Events:
-        CreateEvent: {Type: HttpApi, Properties: {ApiId: !Ref SolverHttpApi, Path: /events, Method: POST}}
-        GetEvent: {Type: HttpApi, Properties: {ApiId: !Ref SolverHttpApi, Path: '/events/{id}', Method: GET}}
-        UpdateEvent: {Type: HttpApi, Properties: {ApiId: !Ref SolverHttpApi, Path: '/events/{id}', Method: PUT}}
-        Solve: {Type: HttpApi, Properties: {ApiId: !Ref SolverHttpApi, Path: '/events/{id}/solve', Method: POST}}
-        Rsvp: {Type: HttpApi, Properties: {ApiId: !Ref SolverHttpApi, Path: '/events/{id}/rsvp', Method: POST}}
-        Export: {Type: HttpApi, Properties: {ApiId: !Ref SolverHttpApi, Path: '/events/{id}/export', Method: GET}}
+        RootApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SolverHttpApi
+            Path: /
+            Method: ANY
+        ProxyApi:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SolverHttpApi
+            Path: /{proxy+}
+            Method: ANY
 
 Outputs:
   SolverApiUrl:
     Description: Live API Gateway endpoint
     Value: !Sub 'https://${SolverHttpApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}'
+  StateMachineArn:
+    Description: Step Functions Express state machine ARN
+    Value: !Ref SolverStateMachine
+  EventsTableName:
+    Description: DynamoDB events and versioned plans table
+    Value: !Ref EventsTable
+  ExportBucketName:
+    Description: S3 bucket for presigned CSV exports
+    Value: !Ref ExportBucket

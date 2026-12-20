@@ -1,44 +1,139 @@
 {
-  "Comment": "Solve -> Validate -> reseed and retry if a hard rule is broken -> Persist",
-  "StartAt": "Solve",
+  "Comment": "Shaadi Seating Solver: AnalyzeEvent -> SolvePlan -> ValidateConstraints -> (EscalateStrategy loop) -> BuildInsights -> PersistPlan",
+  "StartAt": "AnalyzeEvent",
   "States": {
-    "Solve": {
+    "AnalyzeEvent": {
       "Type": "Task",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${WorkerFunctionArn}",
-        "Payload": {"task": "solve", "eventId.$": "$.eventId", "mode.$": "$.mode", "attempt.$": "$.attempt"}
+        "Payload": {
+          "task": "analyze",
+          "eventId.$": "$.eventId",
+          "mode.$": "$.mode",
+          "strategy.$": "$.strategy",
+          "movePen.$": "$.movePen",
+          "trigger.$": "$.trigger"
+        }
       },
       "OutputPath": "$.Payload",
-      "Retry": [{"ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException"], "IntervalSeconds": 1, "MaxAttempts": 2}],
-      "Next": "Validate"
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException", "Lambda.AWSLambdaException"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 2,
+          "BackoffRate": 1.5
+        }
+      ],
+      "Next": "SolvePlan"
     },
-    "Validate": {
+    "SolvePlan": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${WorkerFunctionArn}",
+        "Payload": {
+          "task": "solve",
+          "eventId.$": "$.eventId",
+          "mode.$": "$.mode",
+          "strategy.$": "$.strategy",
+          "movePen.$": "$.movePen",
+          "trigger.$": "$.trigger",
+          "attempt.$": "$.attempt",
+          "maxAttempts.$": "$.maxAttempts",
+          "analysis.$": "$.analysis",
+          "trace.$": "$.trace",
+          "best.$": "$.best"
+        }
+      },
+      "OutputPath": "$.Payload",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException", "Lambda.AWSLambdaException"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 2,
+          "BackoffRate": 1.5
+        }
+      ],
+      "Next": "ValidateConstraints"
+    },
+    "ValidateConstraints": {
       "Type": "Choice",
       "Choices": [
         {
           "And": [
-            {"Variable": "$.plan.stats.hardViolations", "NumericGreaterThan": 0},
-            {"Variable": "$.attempt", "NumericLessThan": 2}
+            {"Variable": "$.lastHardViolations", "NumericGreaterThan": 0},
+            {"Variable": "$.attempt", "NumericLessThanPath": "$.maxAttempts"},
+            {"Variable": "$.analysis.impossible", "BooleanEquals": false}
           ],
-          "Next": "Reseed"
+          "Next": "EscalateStrategy"
         }
       ],
-      "Default": "Persist"
+      "Default": "BuildInsights"
     },
-    "Reseed": {
+    "EscalateStrategy": {
       "Type": "Pass",
-      "Parameters": {"eventId.$": "$.eventId", "mode.$": "$.mode", "attempt.$": "States.MathAdd($.attempt, 1)"},
-      "Next": "Solve"
+      "Parameters": {
+        "eventId.$": "$.eventId",
+        "mode.$": "$.mode",
+        "strategy.$": "$.strategy",
+        "movePen.$": "$.movePen",
+        "trigger.$": "$.trigger",
+        "attempt.$": "States.MathAdd($.attempt, 1)",
+        "maxAttempts.$": "$.maxAttempts",
+        "analysis.$": "$.analysis",
+        "trace.$": "$.trace",
+        "best.$": "$.best",
+        "lastHardViolations.$": "$.lastHardViolations"
+      },
+      "Next": "SolvePlan"
     },
-    "Persist": {
+    "BuildInsights": {
       "Type": "Task",
       "Resource": "arn:aws:states:::lambda:invoke",
       "Parameters": {
         "FunctionName": "${WorkerFunctionArn}",
-        "Payload": {"task": "persist", "eventId.$": "$.eventId", "plan.$": "$.plan"}
+        "Payload": {
+          "task": "insights",
+          "eventId.$": "$.eventId",
+          "mode.$": "$.mode",
+          "trigger.$": "$.trigger",
+          "analysis.$": "$.analysis",
+          "trace.$": "$.trace",
+          "best.$": "$.best"
+        }
       },
       "OutputPath": "$.Payload",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException", "Lambda.AWSLambdaException"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 2,
+          "BackoffRate": 1.5
+        }
+      ],
+      "Next": "PersistPlan"
+    },
+    "PersistPlan": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${WorkerFunctionArn}",
+        "Payload": {
+          "task": "persist",
+          "eventId.$": "$.eventId",
+          "plan.$": "$.plan"
+        }
+      },
+      "OutputPath": "$.Payload",
+      "Retry": [
+        {
+          "ErrorEquals": ["Lambda.ServiceException", "Lambda.TooManyRequestsException", "Lambda.AWSLambdaException"],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 2,
+          "BackoffRate": 1.5
+        }
+      ],
       "End": true
     }
   }
